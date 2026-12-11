@@ -51,6 +51,8 @@ resource "aws_iam_role_policy" "report" {
           "ec2:DescribeSubnets",
           "ec2:DescribeInstances",
           "ec2:DescribeVolumes",
+          "ec2:DescribeAddresses",
+          "ec2:DescribeSnapshots",
           "lambda:ListFunctions"
         ]
         Resource = "*"

@@ -1,0 +1,8 @@
+skip-check:
+  # Lambda: extras for busy production systems
+  - CKV_AWS_50   # tracing
+  - CKV_AWS_115  # concurrency limit
+  - CKV_AWS_116  # dead letter queue
+  - CKV_AWS_117  # runs inside a VPC
+  - CKV_AWS_173  # paid key for settings (only a topic name is stored)
+  - CKV_AWS_272  # code signing

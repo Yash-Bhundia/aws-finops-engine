@@ -10,6 +10,12 @@ sns = boto3.client("sns")
 
 TOPIC_ARN = os.environ["TOPIC_ARN"]
 
+# Approximate monthly prices in eu-north-1, in USD
+DISK_PRICE_PER_GB = 0.08
+SNAPSHOT_PRICE_PER_GB = 0.05
+UNUSED_IP_PRICE = 3.60
+OLD_SNAPSHOT_DAYS = 90
+
 
 def cost_by_service():
     """Cost per service from the 1st of the month to today, before credits."""
@@ -79,9 +85,52 @@ def untagged_resources():
     return found
 
 
+# NEW: finds resources that cost money but aren't being used
+def find_waste():
+    """Returns (description, estimated monthly cost or None) for each item."""
+    waste = []
+
+    # Disks not attached to any server
+    pages = ec2.get_paginator("describe_volumes").paginate(
+        Filters=[{"Name": "status", "Values": ["available"]}]
+    )
+    for page in pages:
+        for volume in page["Volumes"]:
+            text = label("Unattached disk", volume["VolumeId"], volume.get("Tags"))
+            waste.append((f"{text}, {volume['Size']} GB", volume["Size"] * DISK_PRICE_PER_GB))
+
+    # Public IP addresses not connected to anything
+    for address in ec2.describe_addresses()["Addresses"]:
+        if "AssociationId" not in address:
+            text = label("Unused IP address", address["PublicIp"], address.get("Tags"))
+            waste.append((text, UNUSED_IP_PRICE))
+
+    # Backups older than 90 days
+    cutoff = datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(days=OLD_SNAPSHOT_DAYS)
+    for page in ec2.get_paginator("describe_snapshots").paginate(OwnerIds=["self"]):
+        for snapshot in page["Snapshots"]:
+            if snapshot["StartTime"] < cutoff:
+                text = label("Old snapshot", snapshot["SnapshotId"], snapshot.get("Tags"))
+                size = snapshot["VolumeSize"]
+                waste.append((f"{text}, up to {size} GB", size * SNAPSHOT_PRICE_PER_GB))
+
+    # Stopped servers still pay for their disks
+    pages = ec2.get_paginator("describe_instances").paginate(
+        Filters=[{"Name": "instance-state-name", "Values": ["stopped"]}]
+    )
+    for page in pages:
+        for reservation in page["Reservations"]:
+            for instance in reservation["Instances"]:
+                text = label("Stopped server", instance["InstanceId"], instance.get("Tags"))
+                waste.append((f"{text} (its disks are still charged)", None))
+
+    return waste
+
+
 def handler(event, context):
     start, end, costs = cost_by_service()
     untagged = untagged_resources()
+    waste = find_waste()
 
     lines = [f"AWS costs from {start} to {end} (before credits):", ""]
     if costs:
@@ -92,6 +141,13 @@ def handler(event, context):
 
     lines += ["", f"Resources missing a Team tag: {len(untagged)}"]
     lines += [f"  - {item}" for item in untagged]
+
+    # NEW: waste section
+    known = sum(cost for _, cost in waste if cost is not None)
+    lines += ["", f"Possible waste: {len(waste)} items, about ${known:.2f} a month"]
+    for text, cost in waste:
+        price = f"~${cost:.2f}/month" if cost is not None else "cost varies"
+        lines.append(f"  - {text}: {price}")
 
     message = "\n".join(lines)
     sns.publish(TopicArn=TOPIC_ARN, Subject="Daily AWS cost report", Message=message)

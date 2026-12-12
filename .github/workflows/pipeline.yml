@@ -2,6 +2,7 @@ name: Terraform pipeline
 
 on:
   pull_request:
+    types: [opened, synchronize, reopened, labeled]
   push:
     branches: [main]
 
@@ -31,19 +32,22 @@ jobs:
 
   plan:
     if: github.event_name == 'pull_request'
-    needs: checks
     runs-on: ubuntu-latest
     permissions:
       contents: read
       id-token: write
+      pull-requests: write
     env:
       TF_VAR_alert_email: ${{ secrets.ALERT_EMAIL }}
+      GH_TOKEN: ${{ github.token }}
     steps:
       - name: Get the code
         uses: actions/checkout@v4
 
       - name: Install Terraform
         uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_wrapper: false
 
       - name: Sign in to AWS (read-only)
         uses: aws-actions/configure-aws-credentials@v4
@@ -54,7 +58,21 @@ jobs:
       - name: Preview changes
         run: |
           terraform init -input=false -backend-config="bucket=${{ secrets.TF_STATE_BUCKET }}"
-          terraform plan -input=false -lock=false
+          terraform plan -input=false -lock=false -out=tfplan
+          terraform show -json tfplan > plan.json
+
+      - name: Estimate monthly cost
+        id: cost
+        run: python3 cost_check.py plan.json cost.md
+
+      - name: Comment the estimate on the pull request
+        run: gh pr comment ${{ github.event.pull_request.number }} --body-file cost.md --edit-last --create-if-none
+
+      - name: Enforce the cost budget
+        if: steps.cost.outputs.over_budget == 'true' && !contains(github.event.pull_request.labels.*.name, 'cost-approved')
+        run: |
+          echo "This change adds more than the monthly budget. Add the cost-approved label if the cost is expected."
+          exit 1
 
   apply:
     if: github.event_name == 'push'

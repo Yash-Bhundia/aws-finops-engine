@@ -54,6 +54,7 @@ jobs:
         with:
           role-to-assume: ${{ secrets.AWS_PLAN_ROLE_ARN }}
           aws-region: eu-north-1
+          mask-aws-account-id: true
 
       - name: Preview changes
         run: |
@@ -96,6 +97,7 @@ jobs:
         with:
           role-to-assume: ${{ secrets.AWS_APPLY_ROLE_ARN }}
           aws-region: eu-north-1
+          mask-aws-account-id: true
 
       - name: Build changes
         run: |
